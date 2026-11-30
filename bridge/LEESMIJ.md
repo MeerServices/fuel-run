@@ -31,3 +31,8 @@ In CONFIG kies je of het spel naar alle controllers luistert of alleen naar éé
 
 Laat Windows Firewall de verbinding toe als daarom gevraagd wordt (privénetwerk), anders komen de
 UDP-berichten en de telefoon niet binnen.
+
+## Knoplampjes
+Het spel laat alleen de knoppen branden die je op dat moment kunt gebruiken. De bridge stuurt dat naar de
+controller op **UDP-poort 6002**, naar het adres waar het laatste signaal van die controller vandaan kwam.
+Uitzetten kan in het spel bij CONFIG → Controller → "Knoplampjes op de controller".

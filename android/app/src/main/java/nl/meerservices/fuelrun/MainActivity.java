@@ -31,6 +31,11 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import org.json.JSONArray;
 
 /**
  * Fuel Run for Android: the game in a full-screen WebView, plus a built-in UDP listener.
@@ -41,6 +46,7 @@ public class MainActivity extends Activity {
   private static final String GAME_URL = "https://meerservices.github.io/fuel-run/?app=android";
   private static final String OFFLINE_URL = "file:///android_asset/index.html";
   private static final int UDP_PORT = 6001;
+  private static final int LED_PORT = 6002;   // the controller listens here for button lights
 
   private WebView web;
   private volatile boolean running = false;
@@ -49,6 +55,8 @@ public class MainActivity extends Activity {
   private volatile long udpCount = 0;
   private Thread udpThread;
   private WifiManager.MulticastLock multicastLock;
+  private final Map<Integer, InetAddress> devAddr = new ConcurrentHashMap<>();   // deviceNumber -> controller address
+  private final ExecutorService sender = Executors.newSingleThreadExecutor();
 
   @Override
   protected void onCreate(Bundle state) {
@@ -140,6 +148,7 @@ public class MainActivity extends Activity {
             String msg = new String(p.getData(), 0, p.getLength(), StandardCharsets.UTF_8).trim();
             if (msg.isEmpty()) continue;
             udpCount++;
+            try { int dn = new JSONObject(msg).optInt("deviceNumber", 0); if (dn > 0) devAddr.put(dn, p.getAddress()); } catch (Exception ignored) {}
             final String js = "window.fuelUdp&&window.fuelUdp(" + JSONObject.quote(msg) + ")";
             web.post(() -> web.evaluateJavascript(js, null));
           }
@@ -176,8 +185,29 @@ public class MainActivity extends Activity {
     return android.text.TextUtils.join(", ", out);
   }
 
+  /** Button lights: {"deviceNumber":[1],"ledsOn":[2]} to the controller(s) on UDP port 6002. */
+  private void sendLed(String json) {
+    sender.execute(() -> {
+      try {
+        JSONObject o = new JSONObject(json);
+        JSONArray ids = o.optJSONArray("deviceNumber");
+        List<InetAddress> to = new ArrayList<>();
+        if (ids != null) for (int i = 0; i < ids.length(); i++) { InetAddress a = devAddr.get(ids.optInt(i)); if (a != null && !to.contains(a)) to.add(a); }
+        if (to.isEmpty()) for (InetAddress a : devAddr.values()) if (!to.contains(a)) to.add(a);
+        if (to.isEmpty()) to.add(InetAddress.getByName("255.255.255.255"));
+        byte[] data = json.getBytes(StandardCharsets.UTF_8);
+        DatagramSocket s = socket;   // send from port 6001, like the X-Cube host does
+        boolean own = s == null || s.isClosed();
+        if (own) { s = new DatagramSocket(); s.setBroadcast(true); }
+        try { for (InetAddress a : to) s.send(new DatagramPacket(data, data.length, a, LED_PORT)); }
+        finally { if (own) s.close(); }
+      } catch (Exception ignored) {}
+    });
+  }
+
   /** Available to the game as window.FuelRunNative */
   private class NativeBridge {
+    @JavascriptInterface public void sendUdp(String json) { if (json != null && json.length() < 2000) sendLed(json); }
     @JavascriptInterface public String info() {
       try {
         JSONObject o = new JSONObject();

@@ -11,7 +11,10 @@
       http://<ip-of-this-computer>:6002 (on another device)
 
   Start:   node fuel-run-bridge.js
+  Button lights: the game asks the bridge to light buttons; the bridge sends that
+  to the controller on UDP port 6002 (the address it last heard the controller from).
   Options: --udp 6001   UDP port of the controller
+           --led 6002   UDP port the controller listens on for the button lights
            --port 6002  web + WebSocket port for the game
            --no-open    do not open the game in the browser automatically
   No extra packages needed (Node.js 16 or newer).
@@ -20,7 +23,7 @@ const dgram = require('dgram'), http = require('http'), https = require('https')
       fs = require('fs'), path = require('path'), os = require('os');
 
 const arg = (k, d) => { const i = process.argv.indexOf('--' + k); return i > 0 ? process.argv[i + 1] : d; };
-const UDP_PORT = +arg('udp', 6001), WEB_PORT = +arg('port', 6002);
+const UDP_PORT = +arg('udp', 6001), WEB_PORT = +arg('port', 6002), LED_PORT = +arg('led', 6002);
 const SITE = process.env.FUELRUN_SITE || 'https://meerservices.github.io/fuel-run/';
 const clients = new Set();
 let last = '';
@@ -41,13 +44,40 @@ function onUpgrade(req, sock) {
   sock.setNoDelay(true); clients.add(sock);
   console.log(`[game] connected (${clients.size} open)`);
   sock.write(wsFrame(JSON.stringify({ bridge: 'fuel-run', udp: UDP_PORT })));
-  sock.on('data', buf => {  // answer pings, honour close
-    const op = buf[0] & 15;
-    if (op === 8) { try { sock.end(Buffer.from([0x88, 0])); } catch (e) {} clients.delete(sock); }
-    if (op === 9) { try { sock.write(Buffer.from([0x8A, 0])); } catch (e) {} }
+  let pend = Buffer.alloc(0);
+  sock.on('data', chunk => {  // read the game's frames: pings, close, and {"led":{...}} for the button lights
+    pend = Buffer.concat([pend, chunk]);
+    while (pend.length >= 2) {
+      const op = pend[0] & 15, masked = pend[1] & 128; let n = pend[1] & 127, off = 2;
+      if (n === 126) { if (pend.length < 4) return; n = pend.readUInt16BE(2); off = 4; }
+      else if (n === 127) { if (pend.length < 10) return; n = Number(pend.readBigUInt64BE(2)); off = 10; }
+      const mk = masked ? pend.slice(off, off + 4) : null; if (masked) off += 4;
+      if (pend.length < off + n) return;
+      const data = Buffer.from(pend.slice(off, off + n)); pend = pend.slice(off + n);
+      if (mk) for (let i = 0; i < data.length; i++) data[i] ^= mk[i & 3];
+      if (op === 8) { try { sock.end(Buffer.from([0x88, 0])); } catch (e) {} clients.delete(sock); return; }
+      if (op === 9) { try { sock.write(Buffer.from([0x8A, 0])); } catch (e) {} continue; }
+      if (op === 1) { try { const j = JSON.parse(data.toString('utf8')); if (j && j.led) sendLed(j.led); } catch (e) {} }
+    }
   });
   const bye = () => { if (clients.delete(sock)) console.log(`[game] disconnected (${clients.size} open)`); };
   sock.on('close', bye); sock.on('error', bye);
+}
+
+/* ---------- button lights: game -> controller (UDP port 6002 on the phone) ---------- */
+const devAddr = new Map();   // deviceNumber -> IP address of that controller
+let ledLog = 0;
+function sendLed(o) {
+  const ids = Array.isArray(o.deviceNumber) ? o.deviceNumber.map(Number).filter(n => n > 0 && n < 100) : [];
+  const msg = {}; msg.deviceNumber = ids.length ? ids : [1];
+  for (const k of ['ledsOn', 'ledsOff']) if (Array.isArray(o[k])) msg[k] = o[k].map(Number).filter(n => n >= 0 && n < 32);
+  if (!msg.ledsOn && !msg.ledsOff) return;
+  const text = Buffer.from(JSON.stringify(msg));
+  const addrs = new Set(ids.map(i => devAddr.get(i)).filter(Boolean));
+  if (!addrs.size) for (const a of devAddr.values()) addrs.add(a);
+  if (!addrs.size) addrs.add('255.255.255.255');   // no controller seen yet: broadcast in the local network
+  for (const a of addrs) udp.send(text, LED_PORT, a, err => { if (err) console.log('[led] ' + a + ': ' + err.message); });
+  if (Date.now() - ledLog > 3000) { ledLog = Date.now(); console.log(`[led] -> ${[...addrs].join(', ')}:${LED_PORT} ${JSON.stringify(msg)}`); }
 }
 
 /* ---------- UDP from the controller ---------- */
@@ -56,6 +86,7 @@ udp.on('message', (msg, from) => {
   const text = msg.toString('utf8').trim();
   let ok = true; try { JSON.parse(text); } catch (e) { ok = false; }
   if (!ok) { console.log(`[udp] ignored (not JSON) from ${from.address}: ${text.slice(0, 80)}`); return; }
+  try { const j = JSON.parse(text); if (+j.deviceNumber > 0) devAddr.set(+j.deviceNumber, from.address); if (j.type === 'gyro') { broadcast(text); return; } } catch (e) {}
   if (text !== last) console.log(`[udp] ${from.address}: ${text}`);
   last = text;
   broadcast(text);
