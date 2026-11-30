@@ -11,7 +11,7 @@
       http://<ip-of-this-computer>:6002 (on another device)
 
   Start:   node fuel-run-bridge.js
-  Button lights: the game asks the bridge to light buttons; the bridge sends that
+  Button lights, light strip and paper screen: the game asks the bridge; the bridge sends that
   to the controller on UDP port 6002 (the address it last heard the controller from).
   Options: --udp 6001   UDP port of the controller
            --led 6002   UDP port the controller listens on for the button lights
@@ -71,13 +71,16 @@ function sendLed(o) {
   const ids = Array.isArray(o.deviceNumber) ? o.deviceNumber.map(Number).filter(n => n > 0 && n < 100) : [];
   const msg = {}; msg.deviceNumber = ids.length ? ids : [1];
   for (const k of ['ledsOn', 'ledsOff']) if (Array.isArray(o[k])) msg[k] = o[k].map(Number).filter(n => n >= 0 && n < 32);
-  if (!msg.ledsOn && !msg.ledsOff) return;
+  const rgb = c => c && typeof c === 'object' ? { r: Math.max(0, Math.min(255, c.r | 0)), g: Math.max(0, Math.min(255, c.g | 0)), b: Math.max(0, Math.min(255, c.b | 0)) } : { r: 0, g: 0, b: 0 };
+  if (o.strips && typeof o.strips === 'object') msg.strips = { top: rgb(o.strips.top), side: rgb(o.strips.side) };   // light strip
+  if (typeof o.eText === 'string') { msg.eText = o.eText.slice(0, 60); msg.eTextSize = Math.max(1, Math.min(8, o.eTextSize | 0 || 2)); msg.eTextFont = String(o.eTextFont || 'bungee').slice(0, 30); }  // paper screen
+  if (!msg.ledsOn && !msg.ledsOff && !msg.strips && msg.eText === undefined) return;
   const text = Buffer.from(JSON.stringify(msg));
   const addrs = new Set(ids.map(i => devAddr.get(i)).filter(Boolean));
   if (!addrs.size) for (const a of devAddr.values()) addrs.add(a);
   if (!addrs.size) addrs.add('255.255.255.255');   // no controller seen yet: broadcast in the local network
   for (const a of addrs) udp.send(text, LED_PORT, a, err => { if (err) console.log('[led] ' + a + ': ' + err.message); });
-  if (Date.now() - ledLog > 3000) { ledLog = Date.now(); console.log(`[led] -> ${[...addrs].join(', ')}:${LED_PORT} ${JSON.stringify(msg)}`); }
+  if (msg.eText !== undefined || Date.now() - ledLog > 3000) { ledLog = Date.now(); console.log(`[led] -> ${[...addrs].join(', ')}:${LED_PORT} ${JSON.stringify(msg)}`); }
 }
 
 /* ---------- UDP from the controller ---------- */
