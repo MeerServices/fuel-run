@@ -36,3 +36,14 @@ UDP-berichten en de telefoon niet binnen.
 Het spel laat alleen de knoppen branden die je op dat moment kunt gebruiken. De bridge stuurt dat naar de
 controller op **UDP-poort 6002**, naar het adres waar het laatste signaal van die controller vandaan kwam.
 Uitzetten kan in het spel bij CONFIG → Controller → "Knoplampjes op de controller".
+
+## Wat je in het venster ziet (gesplitst)
+- **◀ 6001 IN** (groen): wat de controller naar het spel stuurt — knoppen, joysticks (max. 3 regels per seconde)
+  en het touchpad (alleen neer en los, met het aantal sleepbewegingen). De gyro (30 per seconde) staat niet in het venster.
+- **▶ 6002 UIT** (turquoise): wat het spel naar de controller stuurt — lampjes, lichtstrip en papierscherm.
+  Knipperen en de vaste herhaling elke paar seconden worden niet steeds opnieuw getoond.
+- Alleen één kant zien: start met `--log in` of `--log out` (of `--log none`).
+
+## Monitor met twee kolommen
+Open **http://localhost:6002/monitor**: links 6001 IN, rechts 6002 UIT, naast elkaar en live, met vinkjes per soort
+(knoppen, joysticks, touchpad, gyro / lampjes, strip, papierscherm), PAUZE en WISSEN.
