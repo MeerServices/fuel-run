@@ -497,7 +497,7 @@ html.editing .btn{outline:2px dashed rgba(255,255,255,.7);outline-offset:3px;opa
           <li><i>🌗</i><span data-i18n="In CONFIG zet je gyro-besturing aan en kies je dag, nacht of automatisch volgens de echte zon en maan.">In CONFIG zet je gyro-besturing aan en kies je dag, nacht of automatisch volgens de echte zon en maan.</span></li>
         </ul></section>
       <div class="ib-vip"><span class="vip"><svg viewBox="0 0 24 24" aria-hidden="true"><defs><linearGradient id="vipg2" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#fff3b0"/><stop offset=".5" stop-color="#f2c440"/><stop offset="1" stop-color="#b9780f"/></linearGradient></defs><path d="M12 1.5 22.5 9 12 22.5 1.5 9z" fill="url(#vipg2)" stroke="#7a4d0c" stroke-width="1"/><path d="M7.2 8.2h2.4L12 14l2.4-5.8h2.4L13.2 16.6h-2.4z" fill="#1a1205"/></svg>© VIPWARE 2026</span></div>
-      <p class="hint ver ib-ver">Versie 88 · spelen zonder internet; scores van offline spellen gaan later naar de openbare lijst</p>
+      <p class="hint ver ib-ver">Versie 89 · score niet meer dubbel in de openbare lijst</p>
       <div class="row"><button type="button" class="save" id="infoDone" data-i18n="KLAAR">KLAAR</button></div>
     </form>
   </div>
@@ -1539,6 +1539,9 @@ function validEntry(e){return e&&typeof e.score==='number'&&isFinite(e.score)&&t
 function periodStart(k){const d=new Date();d.setHours(0,0,0,0);if(k==='day')return+d;if(k==='week'){d.setDate(d.getDate()-((d.getDay()+6)%7));return+d;}if(k==='month'){d.setDate(1);return+d;}if(k==='year'){d.setMonth(0,1);return+d;}return 0;}
 const byScore=(a,b)=>b.score-a.score||a.at-b.at;
 const same=(a,b)=>!!(a&&b&&a.at===b.at&&a.name===b.name&&a.score===b.score);
+// one score shown once: the copy from the database wins over the copy this device added itself just after the game
+function dedupe(list){const out=[];for(const e of list){const i=out.findIndex(x=>(e._fb&&x._fb===e._fb)||(x.name===e.name&&x.score===e.score&&x.time===e.time&&Math.abs((x.at||0)-(e.at||0))<600000&&!(x._fb&&e._fb&&x._fb!==e._fb)));
+    if(i<0)out.push(e);else if(e._fb&&!out[i]._fb)out[i]=e;}return out;}
 function listFor(src,k){if(src==='pub'){if(!board.pubOK)return[];if(k==='all')return pub.all.slice(0,10);const t=periodStart(k);return pub.year.filter(e=>e.at>=t).sort(byScore).slice(0,10);}
   const t=periodStart(k);return pers.filter(e=>e.at>=t).sort(byScore).slice(0,10);}
 function bumpHi(){hi=Math.max(hi,pers.reduce((m,e)=>Math.max(m,e.score),0),pub.all[0]?pub.all[0].score:0);}
@@ -1559,7 +1562,7 @@ async function fbQuery(field,limit){const r=await fetch(FBURL+':runQuery',{metho
    every minute, and the full list at most every 6 hours (or after a change in the score manager). */
 const PUBC='fuelrun.pubcache';let pubFull=0,pubTopAt=0,pubMaxAt=0,fbBusy=false;
 const fbErrText=e=>{const m=String(e&&e.message||e);return /429/.test(m)?T('de gratis database heeft zijn daglimiet bereikt; morgen werkt het weer. Je ziet de laatst opgehaalde lijst'):m;};
-try{const c=JSON.parse(localStorage.getItem(PUBC)||'null');if(c&&Array.isArray(c.recent)){const ys=periodStart('year');pub.year=c.recent.filter(e=>validEntry(e)&&e.at>=ys);pub.all=(c.top||[]).filter(validEntry);
+try{const c=JSON.parse(localStorage.getItem(PUBC)||'null');if(c&&Array.isArray(c.recent)){const ys=periodStart('year');pub.year=dedupe(c.recent.filter(e=>validEntry(e)&&e.at>=ys));pub.all=dedupe((c.top||[]).filter(validEntry));
   pubFull=c.full||0;pubTopAt=c.topAt||0;pubMaxAt=c.maxAt||0;if(pub.year.length||pub.all.length){board.fb=true;board.pubOK=true;board.fbAt=c.at||0;}}}catch(e){}
 function savePubCache(){try{localStorage.setItem(PUBC,JSON.stringify({recent:pub.year.slice(0,1000).map(({name,score,time,at,_fb})=>({name,score,time,at,_fb})),top:pub.all.map(({name,score,time,at,_fb})=>({name,score,time,at,_fb})),full:pubFull,topAt:pubTopAt,maxAt:pubMaxAt,at:board.fbAt}));}catch(e){}}
 async function fbSince(at){const r=await fetch(FBURL+':runQuery',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({structuredQuery:{from:[{collectionId:'scores'}],
@@ -1567,9 +1570,10 @@ async function fbSince(at){const r=await fetch(FBURL+':runQuery',{method:'POST',
   if(!r.ok)throw new Error('fb '+r.status);const j=await r.json();return(Array.isArray(j)?j:[]).filter(x=>x.document).map(x=>fbDecode(x.document)).filter(validEntry);}
 async function fbRefresh(force){if(fbBusy)return;fbBusy=true;try{const now=Date.now(),ys=periodStart('year');
     if(force||!pubFull||now-pubFull>6*3600e3){const[recent,top]=await Promise.all([fbQuery('at',1000),fbQuery('score',10)]);pub.year=recent.filter(e=>e.at>=ys);pub.all=top;pubFull=pubTopAt=now;}
-    else{const fresh=await fbSince(pubMaxAt);if(fresh.length){const seen=new Set(pub.year.map(e=>e._fb));for(const e of fresh)if(!seen.has(e._fb)&&e.at>=ys)pub.year.unshift(e);
+    else{const fresh=await fbSince(pubMaxAt);if(fresh.length){for(const e of fresh)if(e.at>=ys)pub.year.unshift(e);
         pub.year.sort((a,b)=>b.at-a.at);const t=new Map(pub.all.map(e=>[e._fb,e]));for(const e of fresh)t.set(e._fb,e);pub.all=[...t.values()].sort(byScore).slice(0,10);}
       if(now-pubTopAt>30*60e3){pub.all=await fbQuery('score',10);pubTopAt=now;}}
+    pub.year=dedupe(pub.year);pub.all=dedupe(pub.all);
     pubMaxAt=Math.max(pubMaxAt,...pub.year.map(e=>e.at||0),0);
     board.fb=true;checkNewTop();board.pubOK=true;board.fbAt=now;board.fbErr='';bumpHi();savePubCache();if(scOpen)renderScores();}
   catch(e){board.fbErr=fbErrText(e);if(!board.fb)board.pubOK=false;if(scOpen)renderScores();}finally{fbBusy=false;}}
